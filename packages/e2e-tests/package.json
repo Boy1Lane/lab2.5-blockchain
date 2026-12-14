@@ -1,0 +1,10 @@
+{
+  "name": "@fairswap/e2e-tests",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "E2E Test Suite: Happy Path, Fraud & Timeouts (Thành viên 5)",
+  "scripts": {
+    "test": "echo \"[TV5] Chưa có E2E tests trong packages/e2e-tests/\""
+  }
+}

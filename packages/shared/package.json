@@ -1,0 +1,16 @@
+{
+  "name": "@fairswap/shared",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./api-types": "./api-types.ts",
+    "./test-vectors": "./test-vectors.json"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "generate:vectors": "node scripts/generate-vectors.mjs",
+    "verify": "npm run typecheck && node scripts/generate-vectors.mjs --verify"
+  }
+}

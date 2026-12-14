@@ -1,0 +1,11 @@
+{
+  "name": "@fairswap/web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "React Web DApp Alice/Bob & Cheat Simulator (Thành viên 4)",
+  "scripts": {
+    "dev": "echo \"[TV4] Chưa khởi tạo Vite React app trong packages/web/\"",
+    "build": "echo \"[TV4] Chưa có build script trong packages/web/\""
+  }
+}

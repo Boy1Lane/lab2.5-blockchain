@@ -1,0 +1,11 @@
+{
+  "name": "@fairswap/crypto",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Universal TypeScript FairSwap Crypto SDK & V(m) (Thành viên 2)",
+  "scripts": {
+    "build": "echo \"[TV2] Chưa cấu hình build trong packages/crypto/\"",
+    "test": "echo \"[TV2] Chưa có unit test trong packages/crypto/\""
+  }
+}

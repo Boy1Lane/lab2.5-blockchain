@@ -1,0 +1,28 @@
+{
+  "name": "fairswap-digital-files",
+  "version": "1.0.0",
+  "private": true,
+  "description": "FairSwap + Seller Bond digital file marketplace on EVM",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "chain": "npm --workspace=@fairswap/contracts run chain",
+    "deploy:local": "npm --workspace=@fairswap/contracts run deploy:local",
+    "dev": "concurrently -n server,web -c cyan,magenta \"npm --workspace=@fairswap/server run dev\" \"npm --workspace=@fairswap/web run dev\"",
+    "verify:shared": "npm --workspace=@fairswap/shared run verify",
+    "test:contracts": "npm --workspace=@fairswap/contracts run test",
+    "test:crypto": "npm --workspace=@fairswap/crypto run test",
+    "test:server": "npm --workspace=@fairswap/server run test",
+    "test:e2e": "npm --workspace=@fairswap/e2e-tests run test",
+    "test:all": "npm run verify:shared && npm run test:contracts && npm run test:crypto && npm run test:server && npm run test:e2e"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0",
+    "ethers": "^6.13.4",
+    "typescript": "^5.7.2"
+  }
+}

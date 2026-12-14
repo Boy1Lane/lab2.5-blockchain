@@ -1,0 +1,746 @@
+================================================================================
+KẾ HOẠCH PHÂN CHIA CÔNG VIỆC NHÓM (5 THÀNH VIÊN)
+ĐỀ TÀI: XÂY DỰNG HỆ THỐNG MUA BÁN TỆP TIN SỐ (DIGITAL FILES) THANH TOÁN BẰNG
+TIỀN SỐ ĐẢM BẢO TÍNH ĐÚNG ĐẮN, BẢO MẬT, CÔNG BẰNG, HOÀN TRẢ VÀ CHỐNG GIAN LẬN
+================================================================================
+
+Tài liệu này cụ thể hóa toàn bộ yêu cầu của giảng viên thành:
+  1. Thiết kế kiến trúc chuẩn FairSwap + Seller Bond (hợp lệ, chống gian lận,
+     tiết kiệm gas, phù hợp mọi kích thước tệp tin).
+  2. Tech stack tối giản, ít cài đặt môi trường nhưng chuẩn công nghiệp hiện đại.
+  3. Chiến lược phân tách Monorepo & Contract-First giúp 5 thành viên làm việc
+     độc lập, gần như không phụ thuộc lẫn nhau và không xung đột code.
+  4. Checklist công việc chi tiết cho từng thành viên (TV1 -> TV5).
+  5. Lộ trình tích hợp 14 ngày, dàn ý báo cáo <= 10 trang và quy tắc Git.
+
+--------------------------------------------------------------------------------
+PHẦN 1: TỔNG QUAN BÀI TOÁN & KIẾN TRÚC GIẢI PHÁP (FAIRSWAP + SELLER BOND)
+--------------------------------------------------------------------------------
+
+1.1. Tóm tắt yêu cầu từ giảng viên
+----------------------------------
+- Ngữ cảnh: Alice sở hữu tệp tin số m và muốn bán cho Bob. Hai bên thống nhất
+  mức giá P và điều kiện kiểm tra tính hợp lệ của tệp tin V(m) = 1 (ví dụ:
+  V(m) = (SHA256(m) == d) với d được Bob biết trước).
+- Thanh toán: Bằng tiền số trên 1 blockchain tự chọn.
+- 5 tính chất bắt buộc:
+    (1) Tính đúng đắn (Correctness)
+    (2) Tính bảo mật (Confidentiality / Secrecy)
+    (3) Tính công bằng (Fairness)
+    (4) Khả năng hoàn trả (Refundability / Timeliness)
+    (5) Khả năng chống gian lận (Anti-cheating / Accountability)
+- Sản phẩm nộp: Mã nguồn + Hướng dẫn chạy + Kịch bản kiểm thử (Thành công,
+  Gian lận, Hết thời hạn) + Báo cáo tối đa 10 trang.
+
+1.2. Thiết kế hàm kiểm tra tính hợp lệ V(m)
+-------------------------------------------
+Vấn đề thực tế: Nếu kiểm tra trực tiếp SHA256(m) == d trên Smart Contract,
+toàn bộ nội dung tệp m sẽ phải gửi lên blockchain -> tốn chi phí gas khổng lồ
+và bị giới hạn kích thước giao dịch (thậm chí không thể chạy với tệp vài trăm KB
+hoặc nhiều MB). Ngược lại, dùng ZK-SNARK (ZKCP) đòi hỏi cài đặt Circom/Rust/
+Trusted Setup quá nặng đối với đồ án môn học.
+
+Giải pháp chuẩn hóa: Dùng CÂY MERKLE SHA-256 (SHA-256 Merkle Tree) kết hợp
+cam kết kích thước tệp (fileSize) trên Smart Contract:
+- Chia tệp m có độ dài fileSize (bytes) thành các mảnh (chunk) kích thước cố định
+  CHUNK_SIZE = 1024 bytes.
+- Số lượng lá của cây là lũy thừa của 2 nhỏ nhất thỏa mãn:
+    N = 2^h >= max(1, ceil(fileSize / 1024))   (với h >= 0)
+- Không đệm dữ liệu rác làm thay đổi tệp gốc: nhờ cam kết fileSize on-chain,
+  độ dài hợp lệ của chunk thứ i (0 <= i < N) được xác định tất định qua hàm
+  expectedChunkLen(fileSize, i):
+    + Chunk đầy đủ dữ liệu: độ dài = 1024 bytes.
+    + Chunk cuối cùng chứa phần dư dữ liệu: độ dài = fileSize % 1024 (nếu != 0).
+    + Chunk phụ để tròn lũy thừa 2: độ dài = 0 bytes (mảng byte rỗng).
+- Cách tính gốc cây d = V_root(m):
+    + Mỗi lá i được băm: leaf_i = SHA256(chunk_i).
+    + Mỗi nút cha j (từ N-1 ngược về 1): node_j = SHA256(node_{2j} || node_{2j+1}).
+    + Gốc cây là node_1. Điều kiện hợp lệ: V(m) = 1 khi và chỉ khi node_1 == d
+      và tổng độ dài các chunk đúng bằng fileSize.
+- TÍNH TƯƠNG THÍCH TUYỆT ĐỐI VỚI VÍ DỤ ĐỀ BÀI:
+  Khi tệp m <= 1024 bytes, ta có h = 0, N = 1. Cây Merkle chỉ có đúng 1 nút gốc
+  là lá duy nhất: node_1 = SHA256(m). Khi đó V(m) suy biến chính xác thành
+  SHA256(m) == d đúng như ví dụ của giảng viên, đồng thời mở rộng mượt mà cho
+  tệp kích thước lớn với bằng chứng gian lận chỉ tốn O(log N) hàm băm!
+
+1.3. Luồng giao thức FairSwap + Seller Bond (Tiền ký quỹ người bán)
+--------------------------------------------------------------------
+Giao thức kết hợp Optimistic Fair Exchange (FairSwap) và cơ chế ký quỹ của
+người bán (Seller Bond / Deposit) để triệt tiêu cả tấn công phá rối (griefing):
+
+  +---------+              +-------------------+              +----------------+
+  |  Alice  |              |  Relay Server     |              | Smart Contract |
+  | (Bán m) |              |  (Off-chain HTTP) |              | FairSwapEscrow |
+  +----+----+              +---------+---------+              +--------+-------+
+       |                             |                                 |
+       | 1. Sinh khóa ngẫu nhiên k   |                                 |
+       |    Tính cây Merkle SHA256   |                                 |
+       |    Mã hóa chunk & cây (k)   |                                 |
+       |    -> chunksCipherRoot,     |                                 |
+       |       treeCipherRoot        |                                 |
+       |                             |                                 |
+       | 2. Upload bản mã (bundle)   |                                 |
+       |---------------------------->|                                 |
+       |                             |                                 |
+       | 3. createDeal(..., value = sellerDeposit)                     |
+       |-------------------------------------------------------------->|
+       |                             |                                 | [CREATED]
+       |                             |     4. Bob ký EIP-191 xin tải   |
+       |                             |<--------------------------------| Bob
+       |                             |        Server trả bản mã cho Bob|
+       |                             |                                 |
+       |     5. Bob xác minh bản mã khớp chunksCipherRoot &            |
+       |        treeCipherRoot TRƯỚC KHI nạp tiền.                     |
+       |        Nếu khớp -> gọi fundDeal(dealId, value = price)        |
+       |                             |                                 | [FUNDED]
+       |                             |                                 |
+       | 6. Trước hạn tReveal: Alice gọi revealKey(dealId, k)          |
+       |-------------------------------------------------------------->|
+       |                             |                                 | [KEY_REVEALED]
+       | 7. Bob tự giải mã off-chain với khóa k:                       |
+       |    + Trường hợp A (V(m)==1): Bob gọi confirmDelivery()        |
+       |      (hoặc sau hạn tDispute, Alice gọi claimPayment()).       | [COMPLETED]
+       |      -> Alice nhận (price + sellerDeposit).                   |
+       |                                                               |
+       |    + Trường hợp B (V(m)!=1): Bob gửi 1 trong 3 Fraud Proof    |
+       |      O(log N): disputeRoot / disputeInternalNode / disputeLeaf|
+       |      -> Contract kiểm tra on-chain, phát hiện gian lận!       | [REFUNDED]
+       |      -> Bob nhận lại price + tịch thu sellerDeposit của Alice.|
+       +---------------------------------------------------------------+
+
+1.4. Cơ chế Fraud Proof O(log N) — Giải thích trực giác & chặt chẽ
+------------------------------------------------------------------
+Alice mã hóa cả các chunk dữ liệu m_i (thành bản mã c_i) lẫn tất cả các nút
+băm trung gian x_j của cây Merkle SHA-256 (thành bản mã e_j) bằng khóa k.
+Trước khi nạp tiền, Bob kiểm tra bản mã tải về khớp với chunksCipherRoot và
+treeCipherRoot đã cam kết on-chain. Khi Alice tiết lộ k:
+- Theo nguyên lý quy nạp trên cây nhị phân: nếu tệp giải mã m không thỏa
+  V(m) = 1 (tức gốc tính từ m khác d, hoặc có chunk sai độ dài), trong khi bản
+  mã khớp cam kết, thì CHẮC CHẮN tồn tại ít nhất 1 trong 3 mâu thuẫn cục bộ:
+    1) Lỗi gốc (disputeRoot):
+       Nút gốc giải mã x_1 != expectedFileRoot (d).
+    2) Lỗi nút trung gian (disputeInternalNode):
+       Tồn tại nút cha j (1 <= j < N) có con trái 2j và con phải 2j+1 sao cho
+       SHA256(decrypt(e_{2j}) || decrypt(e_{2j+1})) != decrypt(e_j).
+    3) Lỗi nút lá (disputeLeaf):
+       Tồn tại lá i (0 <= i < N) sao cho:
+       - Độ dài bản rõ decrypt(c_i) != expectedChunkLen(fileSize, i), HOẶC
+       - SHA256(decrypt(c_i)) != decrypt(e_{N+i}).
+- Smart Contract chỉ cần 1 hoặc 2 Positional Merkle Proof (độ dài O(log N)) để
+  xác thực bản mã thuộc deal, tự giải mã đúng phần tử gây lỗi bằng k và kiểm
+  tra SHA-256 ngay on-chain với chi phí gas rất nhỏ và cố định theo O(log N).
+
+1.5. Bảng đối chiếu 5 tính chất đề bài
+--------------------------------------
++----------------------+-------------------------------------------------------+
+| Tính chất đề bài     | Cơ chế đảm bảo trong hệ thống                         |
++----------------------+-------------------------------------------------------+
+| 1. Tính đúng đắn     | Khi Alice & Bob trung thực: Alice upload bản mã đúng, |
+|                      | Bob nạp tiền (price), Alice revealKey(k) đúng hạn,    |
+|                      | Bob giải mã thu được m thỏa V(m)=1. Alice nhận        |
+|                      | price + sellerDeposit (qua confirmDelivery hoặc sau   |
+|                      | tDispute qua claimPayment).                           |
++----------------------+-------------------------------------------------------+
+| 2. Tính bảo mật      | (a) Chống Bob chưa trả tiền: Tệp m được mã hóa bằng   |
+|                      |     khóa ngẫu nhiên 256-bit k (XOR-Keccak256 tách     |
+|                      |     miền). Khi chưa trả tiền, k chỉ tồn tại ở máy     |
+|                      |     Alice (on-chain chỉ có keccak256(k)).             |
+|                      | (b) Chống bên thứ 3 Eve nghe lén khi k lộ on-chain:   |
+|                      |     Bản mã không lưu public trên blockchain mà nằm ở  |
+|                      |     Relay Server; muốn tải bản mã, Bob phải ký thông  |
+|                      |     điệp nonce bằng chữ ký ví EIP-191 khớp địa chỉ    |
+|                      |     buyer trong Deal. Eve không thể tải được bản mã.  |
++----------------------+-------------------------------------------------------+
+| 3. Tính công bằng    | Alice không thể nhận tiền nếu cung cấp m sai V(m)=1:  |
+|                      | Tiền được giữ trong Escrow suốt giai đoạn tDispute.   |
+|                      | Nếu V(m) != 1, thuật toán của Bob chắc chắn tìm ra 1  |
+|                      | trong 3 lỗi cục bộ (Root / Internal / Leaf) và chứng  |
+|                      | minh on-chain để thu hồi tiền ngay lập tức.           |
++----------------------+-------------------------------------------------------+
+| 4. Khả năng hoàn trả | Giao thức có 3 mốc thời gian rõ ràng:                 |
+|                      | - Quá tAccept mà Bob chưa nạp tiền: Alice gọi         |
+|                      |   cancelExpiredDeal() để hủy và lấy lại sellerDeposit.|
+|                      | - Quá tReveal mà Alice không mở khóa k: Bob gọi       |
+|                      |   refundAfterRevealTimeout() để nhận lại toàn bộ      |
+|                      |   price + tiền phạt sellerDeposit từ Alice.           |
++----------------------+-------------------------------------------------------+
+| 5. Chống gian lận    | Xét toàn diện 3 đối tượng:                            |
+|                      | - Alice gửi tệp rác/sai hash/thiếu byte -> Bob gọi    |
+|                      |   disputeRoot / disputeInternalNode / disputeLeaf,    |
+|                      |   Alice mất toàn bộ sellerDeposit (chống griefing).   |
+|                      | - Alice lộ sai khóa k -> Bị chặn ngay bởi điều kiện   |
+|                      |   keccak256(k) == keyHash trong hàm revealKey().      |
+|                      | - Bob nhận tệp đúng rồi gửi Fraud Proof giả -> Smart  |
+|                      |   Contract giải mã kiểm tra thấy khớp, lệnh dispute   |
+|                      |   bị revert ngay.                                     |
+|                      | - Bob nhận tệp đúng rồi im lặng không xác nhận -> Hết |
+|                      |   hạn tDispute, Alice tự rút tiền bằng claimPayment().|
+|                      | - Bob nạp thiếu tiền hoặc phá rối không nạp -> Ràng   |
+|                      |   buộc msg.value == price và hết tAccept Alice hủy.   |
++----------------------+-------------------------------------------------------+
+
+
+--------------------------------------------------------------------------------
+PHẦN 2: TECH STACK ĐỀ XUẤT (ĐƠN GIẢN – ÍT CÀI ĐẶT – CHUẨN CÔNG NGHIỆP)
+--------------------------------------------------------------------------------
+
+Mục tiêu cốt lõi: Bất kỳ thành viên nào (dù dùng Windows hay macOS) chỉ mất
+5–10 phút cài đặt môi trường là chạy được toàn bộ hệ thống.
+
+2.1. Yêu cầu cài đặt tối thiểu trên máy thành viên
+--------------------------------------------------
+- BẮT BUỘC (chỉ 2 công cụ):
+    1. Node.js v20 LTS (đi kèm sẵn npm)
+    2. Git (kèm Git Bash / PowerShell) + VS Code
+- KHÔNG CẦN CÀI THÊM:
+    - KHÔNG cần Docker / WSL / Linux VM.
+    - KHÔNG cần Rust / Foundry / Circom / Zokrates.
+    - KHÔNG cần cài PostgreSQL, MySQL, MongoDB hay Redis.
+    - KHÔNG cần IPFS daemon rườm rà.
+    - KHÔNG bắt buộc cài MetaMask khi test/demo (có Local Dev Wallet Switcher).
+
+2.2. Chi tiết công nghệ từng tầng
+---------------------------------
+1. Blockchain & Smart Contract:
+   - Mạng chạy chính khi phát triển & chấm bài: Hardhat Local Network (EVM,
+     tạo node local trong 1 giây bằng 1 lệnh npm, có sẵn 20 ví test 10.000 ETH).
+   - Triển khai Public Testnet (tùy chọn cộng điểm): Ethereum Sepolia Testnet
+     qua Alchemy/Infura RPC miễn phí (cùng 1 code Solidity, không sửa gì).
+   - Ngôn ngữ: Solidity ^0.8.24 (hỗ trợ custom errors, optimizer bật sẵn).
+   - Framework: Hardhat + @nomicfoundation/hardhat-toolbox + TypeChain
+     (tự động sinh TypeScript types cho Smart Contract giúp Frontend & Test bắt
+     lỗi kiểu dữ liệu ngay lúc biên dịch).
+
+2. Thư viện Mật mã học (Core Crypto SDK):
+   - Ngôn ngữ: Pure TypeScript (Universal JS: chạy giống nhau 100% trên cả
+     Node.js và trình duyệt Chrome/Edge/Firefox).
+   - Thư viện: `ethers` v6 (dùng `keccak256`, `solidityPacked`, `getBytes`,
+     `hexlify`) + Web Crypto API (`crypto.subtle.digest("SHA-256", ...)`) /
+     Node `crypto` (hoặc `@noble/hashes` để thống nhất thuần JS cực gọn, 0 lỗi
+     polyfill trên Vite).
+
+3. Backend / Off-chain Ciphertext Relay Server:
+   - Runtime & Framework: Node.js + Express + TypeScript (chạy nhanh bằng `tsx`).
+   - Lưu trữ: Lưu file bản mã trực tiếp ra ổ đĩa (`./storage/bundles/<id>.json`
+     hoặc binary `.bin`) + metadata trong file JSON (`./storage/listings.json`)
+     hoặc SQLite (`better-sqlite3` nếu cần). Không phụ thuộc dịch vụ DB ngoài.
+   - Bảo mật tải file: Xác thực ví người mua bằng chữ ký chuẩn EIP-191
+     (`ethers.verifyMessage`) với nonce chống phát lại (anti-replay).
+
+4. Frontend Web DApp:
+   - Framework: React 18 + Vite + TypeScript + Tailwind CSS.
+   - Tương tác Blockchain: `ethers` v6.
+   - Hỗ trợ 2 chế độ ví:
+       + Chế độ 1 (Demo 1 chạm): Local Dev Wallet Switcher chuyển tức thì giữa
+         ví Alice, Bob, Eve (dùng các tài khoản chuẩn của Hardhat Local Node).
+       + Chế độ 2 (Chuẩn Web3): Kết nối MetaMask / Browser Wallet cho Sepolia.
+
+5. Kiểm thử & Quản lý dự án Monorepo:
+   - Monorepo: npm Workspaces (tích hợp sẵn trong npm, cài đặt toàn bộ dự án
+     chỉ bằng 1 lệnh `npm install` tại thư mục gốc).
+   - Testing: Hardhat + Mocha/Chai + `@nomicfoundation/hardhat-network-helpers`
+     (đặc biệt dùng `time.increase()` để tua thời gian test timeout chính xác
+     tới từng giây) + `vitest` cho SDK & Backend API.
+
+
+--------------------------------------------------------------------------------
+PHẦN 3: CHIẾN LƯỢC PHÂN TÁCH GIẢM PHỤ THUỘC (CONTRACT-FIRST & MONOREPO)
+--------------------------------------------------------------------------------
+
+3.1. Nguyên tắc "Contract-First & Freeze Shared Interfaces"
+-----------------------------------------------------------
+Để 5 người làm việc độc lập mà không phải chờ đợi nhau:
+- Trong 2–3 giờ đầu tiên của Ngày 1, cả nhóm họp chốt và ĐÓNG BĂNG thư mục
+  `packages/shared/` gồm 4 tệp giao tiếp chuẩn:
+    1) `packages/shared/SPEC.md`           : Quy ước toán học/mã hóa & bit-level.
+    2) `packages/shared/IFairSwapEscrow.sol`: Interface hàm, struct, events, errors.
+    3) `packages/shared/api-types.ts`      : Kiểu JSON Request/Response REST API.
+    4) `packages/shared/test-vectors.json` : Bộ dữ liệu mẫu (Golden Test Vectors).
+- Từ Ngày 2 trở đi:
+    + Không ai được tự ý sửa `packages/shared/` nếu chưa có biểu quyết cả nhóm.
+    + Mỗi người code trong 1 thư mục riêng thuộc `packages/` và 1 nhánh Git riêng.
+    + TV3 & TV4 dùng Mock dữ liệu dựa trên `api-types.ts` và `IFairSwapEscrow.sol`
+      nên KHÔNG cần đợi TV1 xong Smart Contract hay TV2 xong SDK mới bắt đầu làm.
+
+3.2. Cấu trúc Monorepo & Quyền sở hữu thư mục
+---------------------------------------------
+lab2.5-blockchain/
+|-- package.json                 <-- TV5 quản lý (npm workspaces & scripts chung)
+|-- README.md                    <-- TV5 quản lý (hướng dẫn cài & chạy)
+|-- docs/                        <-- TV5 chủ trì (Báo cáo <= 10 trang, sơ đồ)
+|-- packages/
+    |-- shared/                  <-- CHỐT CHUNG NGÀY 1 (Read-only sau khi đóng băng)
+    |   |-- SPEC.md
+    |   |-- IFairSwapEscrow.sol
+    |   |-- api-types.ts
+    |   +-- test-vectors.json
+    |
+    |-- contracts/               <-- THÀNH VIÊN 1 (Smart Contract & Deploy)
+    |   |-- contracts/FairSwapEscrow.sol
+    |   |-- scripts/deploy.ts
+    |   +-- test/FairSwapEscrow.unit.test.ts
+    |
+    |-- crypto/                  <-- THÀNH VIÊN 2 (FairSwap SDK & Hàm V(m))
+    |   |-- src/{merkle,cipher,alice,bob,types}.ts
+    |   +-- test/crypto.test.ts
+    |
+    |-- server/                  <-- THÀNH VIÊN 3 (Relay Server & Auth EIP-191)
+    |   |-- src/{index,routes,auth,storage}.ts
+    |   +-- test/server.test.ts
+    |
+    |-- web/                     <-- THÀNH VIÊN 4 (React Web DApp & Cheat Panel)
+    |   |-- src/{components,pages,hooks,mocks,wallets}/
+    |   +-- vite.config.ts
+    |
+    +-- e2e-tests/               <-- THÀNH VIÊN 5 (Full E2E, Fraud, Timeout Tests)
+        +-- test/{happy-path,fraud,timeout}.e2e.test.ts
+
+3.3. 5 Quy ước kỹ thuật PHẢI đóng băng ở Ngày 1 (chống lệch bit khi ghép)
+-------------------------------------------------------------------------
+1. Tham số Chunk & Padding:
+   - `CHUNK_SIZE = 1024` bytes.
+   - `numChunks = N = 2^h` (với h >= 0). Nếu fileSize == 0 không hợp lệ (fileSize > 0).
+   - Độ dài chuẩn chunk thứ i (0 <= i < N) được tính giống hệt nhau ở TS & Solidity:
+     + `start = i * 1024`
+     + Nếu `start >= fileSize` -> `len = 0` (chunk rỗng, mã hóa 0 byte, proof dùng `sha256("")`).
+     + Nếu `fileSize - start >= 1024` -> `len = 1024`.
+     + Ngược lại -> `len = fileSize - start`.
+
+2. Đánh chỉ số Cây SHA-256 Merkle (1-based array kích thước 2N):
+   - Mảng các nút băm `x[0 .. 2N-1]` (mỗi phần tử 32 bytes):
+     + `x[0] = bytes32(0)` (không dùng).
+     + `x[N + i] = sha256(chunk_i)` với `i = 0 .. N-1`.
+     + `x[j] = sha256(x[2*j] || x[2*j + 1])` với `j = N-1` lùi về `1`.
+     + Gốc cây là `x[1]`, phải bằng `expectedFileRoot` (d).
+   - Trường hợp N = 1 (`h = 0`, file <= 1024 bytes): `x[1] = sha256(chunk_0) = sha256(m)`.
+
+3. Mã hóa XOR-Keccak256 tách miền (Domain Separation):
+   - Khóa phiên `k` dài 32 bytes (uint256 / bytes32), `keyHash = keccak256(abi.encodePacked(k))`.
+   - Mã hóa nút cây `j` (1 <= j <= 2N-1):
+     `maskNode = keccak256(abi.encodePacked(k, uint8(0x01), uint256(j)))`
+     `e[j] = x[j] ^ maskNode` (trong đó `e[0] = bytes32(0)` để mảng e đủ 2N lá).
+   - Mã hóa chunk `i` (0 <= i <= N-1) theo từng khối 32 bytes `b = 0, 1, ...`:
+     `maskBlock = keccak256(abi.encodePacked(k, uint8(0x02), uint256(i), uint256(b)))`
+     XOR tối đa 32 bytes của khối `b` với `maskBlock` (khối cuối lấy đúng số byte dư).
+
+4. Positional Merkle Proof (LƯU Ý CỰC KỲ QUAN TRỌNG):
+   - Cây cam kết bản mã `chunksCipherRoot` (trên `N` phần tử `keccak256(c_0)..keccak256(c_{N-1})`)
+     và `treeCipherRoot` (trên `2N` phần tử `e[0]..e[2N-1]`).
+   - PHẢI dùng Positional Merkle Proof (xét bit `(index >> level) & 1` để đặt nút
+     con ở bên trái hoặc bên phải khi băm `keccak256(left || right)`), và kiểm tra
+     chặt `proof.length == depth` và sau vòng lặp `index == 0`.
+   - TUYỆT ĐỐI KHÔNG dùng hàm `MerkleProof.verify` (sorted-pair) mặc định của
+     OpenZeppelin vì sorted-pair không khóa vị trí index, kẻ gian có thể tráo thứ tự lá!
+
+5. Máy trạng thái & 3 mốc thời gian (timestamps tính bằng giây Unix):
+   - Trạng thái (`DealState`):
+     `CREATED (0)` -> `FUNDED (1)` -> `KEY_REVEALED (2)` -> `COMPLETED (3)`
+                                                        \-> `REFUNDED (4)`
+     `CREATED (0)` -> `CANCELLED (5)` (khi quá hạn tAccept)
+   - Ràng buộc thời gian khi tạo deal: `block.timestamp < tAccept < tReveal < tDispute`.
+
+
+--------------------------------------------------------------------------------
+PHẦN 4: PHÂN CÔNG CÔNG VIỆC CHI TIẾT CHO 5 THÀNH VIÊN
+--------------------------------------------------------------------------------
+
+================================================================================
+THÀNH VIÊN 1: SMART CONTRACT ENGINEER (BLOCKCHAIN & ESCROW CORE)
+================================================================================
+- Thư mục sở hữu : `packages/contracts/`
+- Nhánh Git       : `feat/contracts`
+- Đầu vào tối thiểu: `packages/shared/SPEC.md`, `IFairSwapEscrow.sol`, `test-vectors.json`
+- Mức độ phụ thuộc : ĐỘC LẬP 100% (chỉ dùng Hardhat & Solidity, không cần Server/UI/SDK).
+
+Danh sách công việc chi tiết:
+[ ] 1.1. Thiết lập dự án Hardhat (`packages/contracts/`):
+    - Khởi tạo Hardhat + TypeScript + `@nomicfoundation/hardhat-toolbox`.
+    - Cấu hình `hardhat.config.ts` với Solidity `0.8.24` (bật `optimizer: { enabled: true, runs: 200 }`),
+      TypeChain xuất types sang `typechain-types/`, cấu hình mạng `hardhat`, `localhost`, `sepolia` (đọc RPC/key từ `.env`).
+    - Cài thêm `hardhat-gas-reporter` để tự động xuất bảng gas cho báo cáo.
+
+[ ] 1.2. Hiện thực Smart Contract `FairSwapEscrow.sol`:
+    - Định nghĩa struct `Deal`: `seller`, `buyer`, `price`, `sellerDeposit`,
+      `expectedFileRoot`, `fileSize`, `numChunks`, `treeDepth`, `chunksCipherRoot`,
+      `treeCipherRoot`, `keyHash`, `revealedKey`, `tAccept`, `tReveal`, `tDispute`, `state`.
+    - Hiện thực vòng đời giao dịch chuẩn bảo mật CEI (Checks-Effects-Interactions)
+      và ReentrancyGuard (tự viết modifier `nonReentrant` gọn nhẹ hoặc dùng OpenZeppelin):
+      + `createDeal(...) payable`: kiểm tra `buyer != address(0)`, `buyer != msg.sender`,
+        `price > 0`, `msg.value > 0` (tiền ký quỹ `sellerDeposit`), `fileSize > 0`,
+        `numChunks` là lũy thừa của 2 khớp `fileSize`, ràng buộc timestamp `tAccept < tReveal < tDispute`.
+      + `fundDeal(uint256 dealId) payable`: chỉ `buyer`, đúng `CREATED`, trước `tAccept`,
+        `msg.value == price`. Chuyển sang `FUNDED`.
+      + `revealKey(uint256 dealId, bytes32 key)`: chỉ `seller`, đúng `FUNDED`, trước `tReveal`,
+        kiểm tra `keccak256(abi.encodePacked(key)) == deal.keyHash`. Lưu `revealedKey`, chuyển `KEY_REVEALED`.
+      + `confirmDelivery(uint256 dealId)`: chỉ `buyer`, đúng `KEY_REVEALED`. Chuyển `COMPLETED`,
+        trả `price + sellerDeposit` cho `seller`.
+      + `claimPayment(uint256 dealId)`: chỉ `seller`, đúng `KEY_REVEALED`, sau `tDispute`.
+        Chuyển `COMPLETED`, trả `price + sellerDeposit` cho `seller`.
+      + `cancelExpiredDeal(uint256 dealId)`: chỉ `seller`, đúng `CREATED`, sau `tAccept`.
+        Chuyển `CANCELLED`, hoàn `sellerDeposit` cho `seller`.
+      + `refundAfterRevealTimeout(uint256 dealId)`: chỉ `buyer`, đúng `FUNDED`, sau `tReveal`.
+        Chuyển `REFUNDED`, hoàn `price + sellerDeposit` (tịch thu ký quỹ Alice) cho `buyer`.
+
+[ ] 1.3. Hiện thực 3 hàm Fraud Proof on-chain & Giải mã cục bộ:
+    - Viết hàm nội bộ `verifyPositionalMerkleProof(bytes32 root, bytes32 leaf, uint256 index, bytes32[] calldata proof, uint8 depth)`.
+    - Viết hàm nội bộ `decryptTreeNode(bytes32 key, uint256 nodeIndex, bytes32 cipherNode)`.
+    - Viết hàm nội bộ `decryptChunk(bytes32 key, uint256 chunkIndex, bytes calldata cipherChunk)`.
+    - Viết hàm nội bộ `expectedChunkLen(uint64 fileSize, uint256 chunkIndex)`.
+    - `disputeRoot(uint256 dealId, bytes32 cipherRootNode, bytes32[] calldata treeProof)`:
+      Xác minh `cipherRootNode` tại vị trí index `1` của `treeCipherRoot`, giải mã ra `x_1`,
+      nếu `x_1 != deal.expectedFileRoot` -> chuyển `REFUNDED`, trả `price + sellerDeposit` cho `buyer`.
+    - `disputeInternalNode(uint256 dealId, uint256 parentIndex, bytes32[3] calldata cipherNodes, bytes32[] calldata parentProof, bytes32[] calldata leftProof, bytes32[] calldata rightProof)`:
+      (`1 <= parentIndex < numChunks`). Xác minh 3 nút tại `parentIndex`, `2*parentIndex`, `2*parentIndex+1`,
+      giải mã ra `x_p, x_l, x_r`. Nếu `sha256(abi.encodePacked(x_l, x_r)) != x_p` -> slash & hoàn tiền cho `buyer`.
+    - `disputeLeaf(uint256 dealId, uint256 chunkIndex, bytes calldata cipherChunk, bytes32 cipherLeafNode, bytes32[] calldata chunkProof, bytes32[] calldata treeProof)`:
+      (`0 <= chunkIndex < numChunks`). Xác minh `keccak256(cipherChunk)` tại `chunkIndex` của `chunksCipherRoot`
+      và `cipherLeafNode` tại `numChunks + chunkIndex` của `treeCipherRoot`.
+      Giải mã ra `m_i` và `x_{N+i}`. Nếu `m_i.length != expectedChunkLen(fileSize, chunkIndex)`
+      HOẶC `sha256(m_i) != x_{N+i}` -> slash & hoàn tiền cho `buyer`.
+    - Lưu ý: Nếu KHÔNG có mâu thuẫn (Bob gửi Fraud Proof giả), lệnh PHẢI revert bằng Custom Error rõ ràng!
+
+[ ] 1.4. Events, Deployment & Unit Tests:
+    - Phát đầy đủ Events (`DealCreated`, `DealFunded`, `KeyRevealed`, `DealCompleted`,
+      `DealRefunded`, `DealCancelled`) cho Frontend & Server lắng nghe.
+    - Viết `scripts/deploy.ts` (tự động ghi địa chỉ contract & ABI vào file cấu hình local
+      và hỗ trợ deploy Sepolia).
+    - Viết unit test trong `test/FairSwapEscrow.unit.test.ts` test từng hàm + đối chiếu với
+      `packages/shared/test-vectors.json` do TV2 tạo.
+
+Đầu ra bàn giao (Definition of Done):
+- Contract compile sạch không warning; 100% unit test pass; TypeChain sinh xong types;
+  export file Gas Report (`gas-report.txt`) cho TV5 đưa vào báo cáo.
+
+Điểm tích hợp:
+- Ngày 8: Chạy test đối chiếu trực tiếp vector mã hóa/giải mã giữa Solidity (TV1) và TypeScript (TV2).
+- Xuất ABI + địa chỉ local cho TV4 và TV5.
+
+
+================================================================================
+THÀNH VIÊN 2: CRYPTOGRAPHY & CORE SDK ENGINEER (FAIRSWAP ENGINE & HÀM V(m))
+================================================================================
+- Thư mục sở hữu : `packages/crypto/`
+- Nhánh Git       : `feat/crypto`
+- Đầu vào tối thiểu: `packages/shared/SPEC.md`
+- Mức độ phụ thuộc : ĐỘC LẬP 100% (chỉ xử lý byte arrays & mật mã học bằng TypeScript,
+                     KHÔNG phụ thuộc Hardhat, Express hay React).
+
+Danh sách công việc chi tiết:
+[ ] 2.1. Xây dựng module băm & cây Merkle (`src/merkle.ts`):
+    - Cài đặt hàm chia chunk `splitIntoChunks(fileBytes: Uint8Array)` theo `CHUNK_SIZE = 1024`,
+      tính `numChunks = N = 2^h`, `treeDepth`, và `expectedChunkLen(fileSize, index)`.
+    - Cài đặt `buildSha256MerkleTree(fileBytes: Uint8Array)`:
+      + Trả về mảng `nodes` kích thước `2N` (1-based) và `root = nodes[1]`.
+      + Xuất hàm công khai `computeValidityHash(fileBytes: Uint8Array)` (đây chính là lõi của `V(m)`).
+      + Đảm bảo trường hợp `fileBytes.length <= 1024` cho kết quả giống hệt `SHA256(fileBytes)`.
+    - Cài đặt Positional Merkle Tree bằng Keccak-256 (`buildPositionalMerkleTree`,
+      `getPositionalProof`, `verifyPositionalProof`) dùng cho `chunksCipherRoot` và `treeCipherRoot`.
+
+[ ] 2.2. Xây dựng module mã hóa dòng đối xứng (`src/cipher.ts`):
+    - Cài đặt `generateSessionKey()`: sinh 32 byte ngẫu nhiên an toàn bằng `crypto.getRandomValues`.
+    - Cài đặt `computeKeyHash(key: Uint8Array)`: `keccak256(key)`.
+    - Cài đặt `encryptNode` / `decryptNode` (tách miền `0x01`, `uint256(j)`).
+    - Cài đặt `encryptChunk` / `decryptChunk` (tách miền `0x02`, `uint256(i)`, `uint256(blockIdx)`).
+    - Kiểm tra kỹ byte-packing (`solidityPacked(["bytes32", "uint8", "uint256"], ...)`
+      và `["bytes32", "uint8", "uint256", "uint256"]`) để trùng khớp 100% bit với Solidity `abi.encodePacked`.
+
+[ ] 2.3. Xây dựng Alice SDK (`src/alice.ts`):
+    - Hàm `prepareDealBundle(fileBytes: Uint8Array, customKey?: Uint8Array)`:
+      + Tính cây SHA-256 Merkle (`expectedFileRoot`, `fileSize`, `numChunks`, `treeDepth`).
+      + Mã hóa toàn bộ `chunks` và `treeNodes` bằng `key`.
+      + Tính `chunksCipherRoot`, `treeCipherRoot`, `keyHash`.
+      + Đóng gói `CiphertextBundle` (định dạng serialize chuẩn base64/hex nhỏ gọn để upload qua HTTP).
+    - Hỗ trợ hàm `tamperBundleForSimulation(bundle, fileBytes, key, mode)` cho Cheat Simulator:
+      + Mode `"BAD_LEAF"`: cố tình sửa 1 byte trong chunk hoặc chunk sai độ dài trước khi mã hóa.
+      + Mode `"BAD_INTERNAL"`: cố tình sửa 1 nút trung gian `x_j` rồi cập nhật lại nút cha lên tới gốc (sao cho gốc vẫn đúng `d` nhưng ở tầng giữa bị gãy -> bắt buộc phải dùng `disputeInternalNode` mới phát hiện được!).
+      + Mode `"BAD_ROOT"`: cố tình mã hóa tệp hoàn toàn khác có `root != d`.
+
+[ ] 2.4. Xây dựng Bob SDK (`src/bob.ts`):
+    - Hàm `verifyCipherBundle(bundle, expectedChunksCipherRoot, expectedTreeCipherRoot, numChunks)`:
+      + Chạy TRƯỚC KHI Bob gọi `fundDeal`. Kiểm tra tính toàn vẹn của bản mã so với
+        cam kết on-chain để Bob không bị lừa nạp tiền cho bản mã rỗng/sai cấu trúc.
+    - Hàm `decryptAndVerify(bundle, key, expectedFileRoot, fileSize)`:
+      + Giải mã toàn bộ `encryptedChunks` thành `fileBytes` và `encryptedNodes` thành `decodedTree`.
+      + Kiểm tra hợp lệ toàn bộ:
+        1) Nếu `decodedTree[1] !== expectedFileRoot` -> trả về `{ valid: false, fraudType: "ROOT", proofPayload: ... }`.
+        2) Duyệt `j = 1 .. N-1`: nếu `sha256(decodedTree[2j] || decodedTree[2j+1]) !== decodedTree[j]`
+           -> trả về `{ valid: false, fraudType: "INTERNAL", proofPayload: ... }`.
+        3) Duyệt `i = 0 .. N-1`: nếu `chunk.length !== expectedChunkLen(fileSize, i)` hoặc
+           `sha256(chunk) !== decodedTree[N + i]`
+           -> trả về `{ valid: false, fraudType: "LEAF", proofPayload: ... }`.
+      + Nếu mọi kiểm tra đều đạt -> ghép các chunk theo `fileSize` và trả về `{ valid: true, fileBytes }`.
+    - Hàm tạo Fraud Proof giả (tùy chọn để test Bob gian lận): `buildFakeLeafProof(...)` dùng cho E2E test.
+
+[ ] 2.5. Tạo Golden Test Vectors & Unit Tests:
+    - Sinh file `packages/shared/test-vectors.json` vào cuối Ngày 2 để TV1 & TV5 dùng chung:
+      + Vector 1: Tệp nhỏ (ví dụ 45 bytes, N = 1, chứng minh V(m) == SHA256(m)).
+      + Vector 2: Tệp nhiều chunk không chia hết 1024 (ví dụ 5500 bytes -> N = 8, có chunk dư và chunk 0 byte).
+      + Vector 3: Gian lận Leaf (kèm expected calldata cho `disputeLeaf`).
+      + Vector 4: Gian lận Internal Node (kèm expected calldata cho `disputeInternalNode`).
+      + Vector 5: Gian lận Root (kèm expected calldata cho `disputeRoot`).
+    - Viết `test/crypto.test.ts` bằng Vitest phủ toàn bộ các trường hợp trên.
+    - Cấu hình build ra ESM + TypeScript declarations (`dist/`) để cả `packages/web` và `packages/e2e-tests` import trực tiếp.
+
+Đầu ra bàn giao (Definition of Done):
+- SDK chạy trơn tru trên cả Node.js lẫn Browser (không dùng API đặc thù chỉ có ở Node như `fs` hay `Buffer` mà không có fallback).
+- 100% test Vitest pass và Golden Test Vectors được xác nhận khớp bit-for-bit với Smart Contract của TV1.
+
+
+================================================================================
+THÀNH VIÊN 3: BACKEND & OFF-CHAIN DELIVERY ENGINEER (CIPHERTEXT RELAY API)
+================================================================================
+- Thư mục sở hữu : `packages/server/`
+- Nhánh Git       : `feat/server`
+- Đầu vào tối thiểu: `packages/shared/api-types.ts`, schema của `CiphertextBundle`
+- Mức độ phụ thuộc : ĐỘC LẬP 100% (chỉ dùng Express, JSON/SQLite local và `ethers.verifyMessage`,
+                     KHÔNG cần chạy Blockchain Node hay đợi Frontend).
+
+Danh sách công việc chi tiết:
+[ ] 3.1. Thiết lập Express Server & Storage nhẹ (`packages/server/`):
+    - Khởi tạo Express + TypeScript + `cors` + `helmet` + `dotenv`.
+    - Xây dựng tầng lưu trữ `src/storage.ts` không cần cài Database ngoài:
+      + Lưu nội dung bản mã (`CiphertextBundle`) vào thư mục `./storage/bundles/<bundleId>.json`
+        (kiểm tra path traversal an toàn cho `bundleId` chỉ gồm UUID/alphanumeric).
+      + Lưu metadata danh sách giao dịch (`listings`) vào `./storage/db.json` (ghi nguyên tử qua temp file + rename để tránh hỏng file).
+    - Hỗ trợ giới hạn body upload hợp lý (ví dụ 20 MB) và validate dữ liệu đầu vào (dùng `zod` hoặc validator nhẹ).
+
+[ ] 3.2. Hiện thực các API quản lý rao bán tệp (Marketplace Listings):
+    - `POST /api/bundles`: Alice upload `CiphertextBundle` sau khi mã hóa. Server kiểm tra cấu trúc tối thiểu (`numChunks`, `encryptedChunks.length === numChunks`, `encryptedTree.length === 2 * numChunks`), lưu file và trả về `{ bundleId, bundleSize }`.
+    - `POST /api/listings`: Alice đăng thông tin tệp muốn bán (`title`, `description`, `fileName`, `fileSize`, `expectedFileRoot`, `priceWei`, `sellerDepositWei`, `sellerAddress`, `buyerAddress`, `bundleId`, `dealId`).
+    - `PATCH /api/listings/:id/deal`: Cập nhật `dealId`, `txHash`, `contractAddress`, `chainId` sau khi Alice gọi xong `createDeal` on-chain.
+    - `GET /api/listings`: Trả danh sách các tệp đang rao bán (chỉ trả metadata công khai — TUYỆT ĐỐI KHÔNG trả `encryptedChunks` hay `encryptedTree`).
+    - `GET /api/listings/:id`: Trả chi tiết một listing (cũng không chứa bản mã).
+
+[ ] 3.3. Hiện thực cơ chế xác thực chống nghe lén EIP-191 (Download Protection):
+    - Tại sao cần bước này? Nếu ai cũng tải được bản mã từ Server, thì ngay khi Alice
+      tiết lộ khóa `k` on-chain (`revealKey`), bên thứ 3 (Eve) có thể đọc `k` từ
+      blockchain, tải bản mã từ Server và giải mã trộm tệp `m` miễn phí!
+    - `GET /api/auth/nonce?address=0x...`:
+      + Sinh chuỗi nonce ngẫu nhiên có thời hạn sống (TTL = 5 phút), lưu trong bộ nhớ Map (kèm dọn dẹp hết hạn).
+    - `POST /api/bundles/:bundleId/download`:
+      + Nhận `{ address, signature, nonce }`.
+      + Dựng thông điệp chuẩn hóa: `"FairSwap Download Auth\nBundle: <bundleId>\nAddress: <address>\nNonce: <nonce>"`.
+      + Dùng `ethers.verifyMessage(message, signature)` thu hồi địa chỉ người ký, kiểm tra khớp `address` và `nonce` hợp lệ (xóa nonce ngay sau 1 lần dùng để chống replay).
+      + Đối chiếu người gọi với `listing.buyerAddress` (hoặc `listing.sellerAddress` nếu chính Alice tải lại):
+        * Nếu khớp -> cho phép tải `CiphertextBundle` (HTTP 200).
+        * Nếu là Eve hoặc ví lạ hoặc chữ ký sai -> từ chối `HTTP 403 Forbidden`!
+    - (Tùy chọn nâng cao rất gọn): Nếu cấu hình `RPC_URL` trong `.env`, có thể xác minh thêm trạng thái deal từ Smart Contract qua `ethers.JsonRpcProvider` (nhưng có cờ tắt/mở để server chạy độc lập không cần node vẫn test được).
+
+[ ] 3.4. Integration Tests & Tài liệu API:
+    - Viết bộ test tự động (`test/server.test.ts`) dùng Vitest + Supertest kiểm tra đủ các luồng:
+      + Upload bundle & tạo listing thành công.
+      + Lấy danh sách listing không bị lộ ciphertext.
+      + Bob lấy nonce, ký EIP-191 hợp lệ -> tải được bundle.
+      + Eve lấy nonce, ký bằng ví Eve -> bị chặn 403.
+      + Dùng chữ ký giả / nonce hết hạn / dùng lại nonce cũ -> bị chặn 401/403.
+    - Tạo file `packages/server/API.md` ngắn gọn (kèm ví dụ JSON) để TV4 tích hợp.
+
+Đầu ra bàn giao (Definition of Done):
+- Server chạy 1 lệnh `npm run dev` ở cổng `3001`, mọi route hoạt động ổn định,
+  100% integration test pass.
+
+
+================================================================================
+THÀNH VIÊN 4: FRONTEND & DEMO UX ENGINEER (WEB DAPP ALICE / BOB)
+================================================================================
+- Thư mục sở hữu : `packages/web/`
+- Nhánh Git       : `feat/web`
+- Đầu vào tối thiểu: `packages/shared/IFairSwapEscrow.sol`, `api-types.ts`, `SPEC.md`
+- Mức độ phụ thuộc : ĐỘC LẬP TRONG SUỐT GIAI ĐOẠN CODE NHỜ MOCK ADAPTERS.
+                     (Trong `packages/web/src/services/mocks/`, TV4 tự viết mock
+                     cho Contract/SDK/API để hoàn thiện toàn bộ UI & UX trước,
+                     sau đó Ngày 8 chỉ việc đổi cờ môi trường `VITE_USE_MOCK=false`
+                     để nối vào code thật của TV1, TV2, TV3).
+
+Danh sách công việc chi tiết:
+[ ] 4.1. Khởi tạo ứng dụng Web & Hệ thống Ví kép (`packages/web/`):
+    - Khởi tạo Vite + React + TypeScript + Tailwind CSS + `ethers` v6 + `lucide-react` (icon gọn nhẹ).
+    - Xây dựng WalletProvider hỗ trợ 2 chế độ chuyển đổi linh hoạt trên thanh Header:
+      + Hardhat Dev Wallet Switcher (Mặc định khi demo local): Cho phép chọn nhanh
+        [Alice - Người bán], [Bob - Người mua], [Eve - Kẻ nghe lén] sử dụng các
+        private key test mặc định của Hardhat (`ethers.Wallet` nối trực tiếp vào
+        `http://127.0.0.1:8545`). Không cần bấm popup MetaMask nhiều lần khi demo!
+      + MetaMask / EIP-1193: Kết nối ví trình duyệt khi chạy trên Sepolia Testnet.
+    - Hiển thị trực tiếp số dư ETH của từng ví ngay trên Header để giảng viên thấy
+      tiền dịch chuyển trước và sau mỗi giao dịch/phạt ký quỹ.
+
+[ ] 4.2. Trang Seller Portal — Giao diện của Alice:
+    - Form "Tạo giao dịch bán tệp mới":
+      + Kéo-thả hoặc chọn tệp tin số bất kỳ (`<input type="file">`).
+      + Tự động gọi SDK tính và hiển thị ngay: tên tệp, kích thước (`fileSize`),
+        số chunk (`numChunks = 2^h`), và giá trị băm cam kết `d = V_root(m)` (kèm nút copy `d` gửi cho Bob).
+      + Nhập địa chỉ ví Bob, giá bán `price` (ETH), tiền ký quỹ `sellerDeposit` (ETH, gợi ý mặc định 20% giá bán),
+        và thời lượng 3 mốc (`acceptMinutes`, `revealMinutes`, `disputeMinutes`).
+      + Luồng 1 nút bấm rõ ràng từng bước:
+        [Bước 1: Mã hóa & Upload lên Relay Server] -> [Bước 2: Tạo Deal & Ký quỹ On-chain].
+    - Bảng "Quản lý Deal đã tạo":
+      + Hiển thị khóa bí mật `k` được lưu tạm an toàn ở `localStorage` trình duyệt Alice (kèm nút xuất/nhập backup).
+      + Nút "Tiết lộ khóa k (Reveal Key)" khi trạng thái là `FUNDED`.
+      + Nút "Rút tiền bán + Ký quỹ (Claim Payment)" khi hết hạn `tDispute`.
+      + Nút "Hủy Deal quá hạn (Cancel Expired)" khi Bob không nạp tiền quá `tAccept`.
+
+[ ] 4.3. Trang Buyer Portal — Giao diện của Bob (và kiểm thử vai Eve):
+    - Danh sách tệp đang rao bán: lọc theo địa chỉ người mua, hiển thị `d = expectedFileRoot`,
+      `fileSize`, `price`, `sellerDeposit`, trạng thái Deal hiện tại.
+    - Chi tiết Deal dành cho Bob:
+      + Nút "Tải & Xác minh bản mã": Gọi `GET /api/auth/nonce`, ký EIP-191, tải bundle từ Server,
+        chạy `verifyCipherBundle` đối chiếu khớp 100% với `chunksCipherRoot` & `treeCipherRoot`
+        trên Smart Contract (hiển thị dấu tích xanh "Bản mã khớp cam kết on-chain!").
+      + (Thử chuyển ví sang Eve và bấm nút tải -> hiển thị rõ thông báo Server từ chối HTTP 403!).
+      + Nút "Nạp tiền vào Escrow (Fund Deal)" gửi đúng `price` ETH.
+      + Lắng nghe sự kiện `KeyRevealed` (hoặc nút Làm mới): ngay khi có `revealedKey`, tự động
+        chạy `decryptAndVerify`:
+        * Nếu HỢP LỆ (`V(m) == 1`): hiển thị badge xanh "Tệp hợp lệ 100%", mở nút
+          [Tải tệp gốc m về máy] và nút [Xác nhận hoàn tất (Confirm Delivery)].
+        * Nếu PHÁT HIỆN GIAN LẬN (`V(m) != 1`): hiển thị cảnh báo đỏ nêu rõ loại lỗi phát hiện
+          (`ROOT` / `INTERNAL` / `LEAF` tại chỉ số nào) và mở nút
+          [Gửi Fraud Proof & Nhận hoàn tiền + Tiền phạt].
+      + Nếu quá hạn `tReveal` mà Alice chưa mở khóa: mở nút [Hoàn tiền quá hạn (Refund Timeout)].
+
+[ ] 4.4. Bảng mô phỏng gian lận trực quan (Cheat Simulator Panel) & Timeline:
+    - Đặt 1 thanh công tắc "Chế độ mô phỏng gian lận (Demo Mode)" ở trang Seller & Buyer:
+      + Tùy chọn phía Alice: [Trung thực] | [Gian lận Leaf: sửa 1 byte tệp] |
+        [Gian lận Internal Node: sửa băm trung gian] | [Gian lận Root: gửi nhầm tệp khác].
+      + Tùy chọn phía Bob: Nút [Thử gửi Fraud Proof giả] (chỉ hiện trong Demo Mode)
+        để minh họa Smart Contract tự động REVERT khi tệp thực chất hợp lệ.
+    - Thanh Timeline trạng thái (6 bước) + đồng hồ đếm ngược thời gian thực tới `tAccept`, `tReveal`, `tDispute`.
+
+Đầu ra bàn giao (Definition of Done):
+- Giao diện Web hoàn chỉnh, responsive, dễ demo trước giảng viên; chạy được ở cả chế độ
+  Mock (trước Ngày 8) và chế độ Live nối với Hardhat Local + Relay Server + Crypto SDK (từ Ngày 8).
+- Cung cấp ảnh chụp màn hình các luồng chính cho TV5 chèn vào báo cáo.
+
+
+================================================================================
+THÀNH VIÊN 5: QA/SECURITY TESTING LEAD, DEVOPS & TECHNICAL REPORT LEAD
+================================================================================
+- Thư mục sở hữu : `packages/e2e-tests/`, `docs/`, root `package.json`, `README.md`
+- Nhánh Git       : `feat/e2e-docs`
+- Đầu vào tối thiểu: `packages/shared/SPEC.md`, `IFairSwapEscrow.sol`, `test-vectors.json`
+- Mức độ phụ thuộc : Làm việc song song ngay từ Ngày 1 (dựng khung repo, chuẩn bị khung
+                     E2E test bằng vector mẫu và soạn trước 70% báo cáo lý thuyết/thiết kế).
+
+Danh sách công việc chi tiết:
+[ ] 5.1. Thiết lập Monorepo & Trải nghiệm chạy 1 chạm (DevOps / DX):
+    - Cấu hình root `package.json` sử dụng `npm workspaces` (`packages/*`), thống nhất phiên bản TypeScript & ESLint/Prettier.
+    - Viết các npm scripts tiện dụng ở thư mục gốc:
+      + `npm run chain`       : Khởi động Hardhat local node.
+      + `npm run deploy:local`: Deploy Smart Contract lên local node & cập nhật địa chỉ cho web/server.
+      + `npm run dev`         : Chạy song song Relay Server + Web Frontend (dùng `concurrently`).
+      + `npm run test:all`    : Chạy lần lượt test của `contracts`, `crypto`, `server`, `e2e-tests`.
+    - Soạn file `.env.example` và `README.md` hướng dẫn từng bước cài đặt & chạy chương trình
+      trên Windows PowerShell và macOS/Linux (đây là phần bắt buộc trong "Yêu cầu nộp bài").
+
+[ ] 5.2. Xây dựng bộ Kịch bản Kiểm thử Toàn diện (`packages/e2e-tests/`):
+    Phải kiểm thử tự động (chạy được chỉ bằng 1 lệnh) phủ đủ 3 nhóm đề bài yêu cầu,
+    tạo bảng kết quả rõ ràng Pass/Fail để đưa vào báo cáo:
+    - Nhóm 1 — Giao dịch thành công (Happy Path):
+      + [TC-01] Tệp nhỏ <= 1024 bytes (N=1, kiểm chứng V(m) == SHA256(m)), Bob confirmDelivery sớm -> Alice nhận price + sellerDeposit, nội dung tệp giải mã trùng khớp từng byte với bản gốc.
+      + [TC-02] Tệp lớn nhiều chunk (ví dụ 20 KB, N=32, kích thước không chia hết 1024) -> hoạt động chính xác.
+      + [TC-03] Bob nhận được tệp hợp lệ nhưng im lặng không bấm confirmDelivery -> sau tDispute (`time.increase`), Alice gọi claimPayment() vẫn rút đủ tiền.
+    - Nhóm 2 — Kịch bản gian lận (Fraud & Anti-cheating):
+      + [TC-04] Alice sửa 1 byte tệp gốc (`BAD_LEAF`) -> Bob gọi `disputeLeaf()`, thành công, Bob thu hồi `price + sellerDeposit` (Alice mất cọc).
+      + [TC-05] Alice sửa sai độ dài chunk -> Bob gọi `disputeLeaf()`, thành công.
+      + [TC-06] Alice gian lận nút trung gian (`BAD_INTERNAL`, gốc vẫn cố tình làm giống d nhưng tầng giữa sai) -> Bob gọi `disputeInternalNode()`, thành công.
+      + [TC-07] Alice gửi tệp khác có gốc sai (`BAD_ROOT`) -> Bob gọi `disputeRoot()`, thành công.
+      + [TC-08] Alice tiết lộ khóa `k'` không khớp `keyHash` -> `revealKey()` bị revert.
+      + [TC-09] Bob chưa trả tiền / Eve (bên thứ 3) cố tải bản mã từ Server -> bị từ chối 403; hoặc dùng bản mã đọc nội dung khi chưa có `k` -> không giải mã được.
+      + [TC-10] Bob nhận tệp hợp lệ nhưng cố tình gian lận gọi `disputeLeaf` / `disputeInternalNode` / `disputeRoot` giả -> Smart Contract REVERT, tiền vẫn về Alice sau tDispute.
+      + [TC-11] Bob nạp thiếu tiền (`msg.value != price`) -> `fundDeal()` bị revert.
+    - Nhóm 3 — Kịch bản hết thời hạn & Hoàn trả (Timeouts & Boundary):
+      + [TC-12] Quá `tAccept` mà Bob chưa nạp tiền -> Alice gọi `cancelExpiredDeal()` nhận lại `sellerDeposit`; nếu Bob cố `fundDeal()` sau `tAccept` -> revert.
+      + [TC-13] Bob đã nạp tiền, quá `tReveal` mà Alice không tiết lộ khóa `k` -> Bob gọi `refundAfterRevealTimeout()` nhận lại `price + sellerDeposit`.
+      + [TC-14] Kiểm thử ranh giới thời gian (Boundary testing): gọi `refundAfterRevealTimeout()` ở `tReveal - 1s` phải REVERT, ở `tReveal + 1s` phải THÀNH CÔNG; tương tự cho `claimPayment()` tại `tDispute - 1s` và `tDispute + 1s`.
+
+[ ] 5.3. Chủ trì viết Báo cáo Kỹ thuật <= 10 trang (`docs/report.md` / `.docx` / `.pdf`):
+    - Thiết kế sơ đồ tuần tự (Sequence Diagram), sơ đồ máy trạng thái (State Machine),
+      sơ đồ cấu trúc cây Merkle & phép mã hóa FairSwap.
+    - Trình bày lập luận lựa chọn công nghệ và chứng minh toán học cho 5 tính chất đề bài.
+    - Tổng hợp số liệu từ TV1 (Gas Report), TV2 (độ lớn proof), TV3 (auth latency),
+      TV4 (ảnh chụp màn hình giao diện demo), và kết quả chạy 14 test cases E2E.
+    - Kiểm soát chặt độ dài: xuất PDF kiểm tra không vượt quá 10 trang A4.
+
+Đầu ra bàn giao (Definition of Done):
+- Root scripts chạy mượt trên máy mới clone về; 14/14 E2E test cases pass;
+  `README.md` chuẩn xác; Báo cáo PDF hoàn chỉnh <= 10 trang.
+
+
+--------------------------------------------------------------------------------
+PHẦN 5: LỘ TRÌNH THỰC HIỆN & MỐC TÍCH HỢP (GỢI Ý 14 NGÀY / 4 PHA)
+--------------------------------------------------------------------------------
+
+- PHA 0 — KHỞI ĐỘNG & ĐÓNG BĂNG GIAO DIỆN (Ngày 1 | 2–3 giờ họp nhóm):
+  + Dựng repo Git chung, TV5 tạo khung `package.json` workspaces.
+  + Cả nhóm thống nhất và khóa chặt 4 file trong `packages/shared/`.
+  + TV2 chốt ưu tiên xuất `test-vectors.json` sớm nhất (chậm nhất hết Ngày 2).
+
+- PHA 1 — PHÁT TRIỂN ĐỘC LẬP SONG SONG (Ngày 2 -> Ngày 7):
+  + TV1 làm `contracts/` trên `feat/contracts`.
+  + TV2 làm `crypto/` trên `feat/crypto`.
+  + TV3 làm `server/` trên `feat/server`.
+  + TV4 làm `web/` với Mock Adapters trên `feat/web`.
+  + TV5 dựng khung `e2e-tests/` + viết bản nháp 70% phần thiết kế/phân tích báo cáo.
+  -> Trong suốt 6 ngày này, không thành viên nào bị nghẽn bởi tiến độ của người khác!
+
+- PHA 2 — TÍCH HỢP TỪNG LỚP (Ngày 8 -> Ngày 10):
+  + Mốc tích hợp 1 (Ngày 8 sáng): TV1 + TV2 khớp Crypto TS <-> Solidity bằng `test-vectors.json`.
+    Merge `feat/contracts` và `feat/crypto` vào `main`.
+  + Mốc tích hợp 2 (Ngày 9): TV3 + TV4 thay Mock bằng API Server thật, SDK thật và Contract thật
+    trên Hardhat Local. Merge `feat/server` và `feat/web` vào `main`.
+  + Mốc tích hợp 3 (Ngày 10): TV5 chạy toàn bộ `packages/e2e-tests/` từ đầu đến cuối trên `main`,
+    thu thập bảng Gas Report và ảnh chụp màn hình kết quả.
+
+- PHA 3 — HOÀN THIỆN BÁO CÁO & KIỂM TRA CHÉO (Ngày 11 -> Ngày 14):
+  + TV1–TV4 gửi tóm tắt số liệu/ảnh màn hình phần mình cho TV5 ghép vào báo cáo.
+  + Cả nhóm cùng đọc rà soát báo cáo (đảm bảo <= 10 trang, văn phong học thuật thống nhất).
+  + Thực hiện "Clean Machine Test": 1 người clone repo sang thư mục mới hoàn toàn,
+    làm theo đúng từng dòng trong `README.md` để bảo đảm giảng viên chạy được ngay lập tức.
+  + Diễn tập demo 3 kịch bản (Thành công, Gian lận, Hết thời hạn) trên Web DApp + Cheat Panel.
+
+
+--------------------------------------------------------------------------------
+PHẦN 6: DÀN Ý BÁO CÁO (TỐI ĐA 10 TRANG) & QUY TẮC GIT CHỐNG XUNG ĐỘT
+--------------------------------------------------------------------------------
+
+6.1. Phân bổ số trang Báo cáo (Tổng 9.5 - 10 trang, KHÔNG vượt 10 trang)
+-----------------------------------------------------------------------
++-----+----------------------------------------------------+------------------+
+| Mục | Nội dung chính                                     | Dự kiến số trang |
++-----+----------------------------------------------------+------------------+
+|  1  | Giới thiệu bài toán, ngữ cảnh và 5 yêu cầu cốt lõi | ~1.0 trang       |
++-----+----------------------------------------------------+------------------+
+|  2  | Lựa chọn công nghệ & Kiến trúc tổng thể            | ~1.5 trang       |
+|     | (Bảng so sánh: Naive On-chain vs. TTP vs. ZKCP vs. |                  |
+|     | FairSwap; lý do chọn EVM + Hardhat + Relay Server) |                  |
++-----+----------------------------------------------------+------------------+
+|  3  | Thiết kế chi tiết giao thức FairSwap & Hàm V(m)    | ~2.5 trang       |
+|     | (Cây SHA-256 Merkle không đệm rác, mã hóa XOR,     |                  |
+|     | Seller Bond, Sequence Diagram & State Machine)     |                  |
++-----+----------------------------------------------------+------------------+
+|  4  | Phân tích tính an toàn & Đáp ứng 5 yêu cầu đề bài  | ~2.5 trang       |
+|     | (Threat Model cho Alice/Bob/Eve; chứng minh quy    |                  |
+|     | nạp 3 hàm Fraud Proof O(log N); bảo mật EIP-191)   |                  |
++-----+----------------------------------------------------+------------------+
+|  5  | Kịch bản kiểm thử, Kết quả thực nghiệm & Chi phí   | ~1.5 - 2.0 trang |
+|     | (Bảng 14 Test Cases Thành công/Gian lận/Timeout;   |                  |
+|     | bảng Gas Cost quy đổi ETH/USD; ảnh UI Demo)        |                  |
++-----+----------------------------------------------------+------------------+
+|  6  | Kết luận, Hạn chế hiện tại & Hướng phát triển      | ~0.5 trang       |
++-----+----------------------------------------------------+------------------+
+
+6.2. Quy tắc Git chống xung đột cho nhóm 5 người
+------------------------------------------------
+1. Chỉ làm việc trên nhánh riêng của mình (`feat/contracts`, `feat/crypto`,
+   `feat/server`, `feat/web`, `feat/e2e-docs`). Không commit trực tiếp lên `main`.
+2. Chỉ chỉnh sửa file trong thư mục `packages/<tên-package-của-mình>/`. Tuyệt đối
+   không sửa chéo code trong thư mục của thành viên khác.
+3. Mọi thay đổi đối với `packages/shared/` sau Ngày 1 đều phải thông báo cho cả
+   nhóm xác nhận trước khi merge để không phá vỡ interface của người khác.
+4. Luôn commit file `package-lock.json` ở thư mục gốc khi cài thêm thư viện và
+   dùng Pull Request để gộp vào `main` kèm trạng thái test pass.
+5. Không commit tệp rác/nhạy cảm: `.gitignore` phải loại trừ `node_modules/`,
+   `.env`, `dist/`, `cache/`, `artifacts/`, `packages/server/storage/`.
+
+================================================================================
+HẾT TÀI LIỆU PHÂN CHIA CÔNG VIỆC
+================================================================================

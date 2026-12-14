@@ -1,0 +1,11 @@
+{
+  "name": "@fairswap/contracts",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Smart Contract FairSwapEscrow.sol (Thành viên 1)",
+  "scripts": {
+    "chain": "echo \"[TV1] Chưa cài Hardhat trong packages/contracts/. Xem packages/contracts/README.md\"",
+    "deploy:local": "echo \"[TV1] Chưa có script deploy:local trong packages/contracts/\"",
+    "test": "echo \"[TV1] Chưa có unit test trong packages/contracts/\""
+  }
+}

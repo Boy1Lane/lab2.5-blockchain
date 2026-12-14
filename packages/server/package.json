@@ -1,0 +1,11 @@
+{
+  "name": "@fairswap/server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Off-chain Ciphertext Relay API + EIP-191 Auth (Thành viên 3)",
+  "scripts": {
+    "dev": "echo \"[TV3] Chưa cài Express server trong packages/server/\"",
+    "test": "echo \"[TV3] Chưa có integration test trong packages/server/\""
+  }
+}
