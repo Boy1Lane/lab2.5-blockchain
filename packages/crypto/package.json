@@ -4,8 +4,27 @@
   "private": true,
   "type": "module",
   "description": "Universal TypeScript FairSwap Crypto SDK & V(m) (Thành viên 2)",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
   "scripts": {
-    "build": "echo \"[TV2] Chưa cấu hình build trong packages/crypto/\"",
-    "test": "echo \"[TV2] Chưa có unit test trong packages/crypto/\""
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "ethers": "^6.13.4"
+  },
+  "devDependencies": {
+    "vitest": "^2.1.8"
   }
 }

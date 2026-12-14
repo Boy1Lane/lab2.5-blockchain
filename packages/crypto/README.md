@@ -1,11 +1,35 @@
-# `packages/crypto/` — Thành viên 2 (Cryptography & Core SDK Engineer)
+# `@fairswap/crypto` — FairSwap Core SDK & Hàm $V(m)$ (Thành viên 2)
 
-- **Nhánh Git:** `feat/crypto`
-- **Đầu vào đóng băng:** `../shared/SPEC.md`, `../shared/api-types.ts`, `../shared/test-vectors.json`
+Thư viện TypeScript thuần (**Universal JS**: chạy đồng nhất trên cả Node.js 20+ và trình duyệt Vite) hiện thực toàn bộ đặc tả mật mã học trong [`../shared/SPEC.md`](../shared/SPEC.md).
 
-## Việc cần làm
-1. Cài `@noble/hashes` (hoặc Web Crypto / Node `crypto`), `ethers`, `vitest`. Đảm bảo code chạy thuần Universal TypeScript (chạy được trên cả Node.js và Vite Browser).
-2. Cài đặt `src/merkle.ts` (SHA-256 Merkle Tree + `computeValidityHash` = lõi hàm `V(m)`, Positional Keccak-256 Merkle Tree).
-3. Cài đặt `src/cipher.ts` (XOR-Keccak256 tách miền `0x01` / `0x02`).
-4. Cài đặt `src/alice.ts` (`prepareDealBundle`, `tamperBundleForSimulation` cho Cheat Simulator) và `src/bob.ts` (`verifyCipherBundle`, `decryptAndVerify` tự sinh proof `ROOT`/`INTERNAL`/`LEAF`).
-5. Viết test Vitest đối chiếu khớp 100% với `../shared/test-vectors.json`.
+## 1. Cấu trúc module (`src/`)
+
+- `src/types.ts`: Hằng số (`CHUNK_SIZE = 1024`, `DOMAIN_NODE = 0x01`, `DOMAIN_CHUNK = 0x02`, `SHA256_EMPTY`) và các kiểu dữ liệu SDK.
+- `src/merkle.ts`:
+  - `computeTreeDimensions`, `expectedChunkLen`, `splitIntoChunks` (không đệm byte rác).
+  - `buildSha256MerkleTree`, `computeValidityHash` (lõi hàm $V(m)$, với tệp $\le 1024$ bytes bằng chính xác `SHA256(m)`), `verifyValidity`.
+  - Positional Keccak-256 Merkle Tree: `buildPositionalMerkleTree`, `getPositionalProof`, `verifyPositionalProof`.
+- `src/cipher.ts`:
+  - `generateSessionKey`, `generateSessionKeyHex`, `computeKeyHash`.
+  - Mã hóa/giải mã dòng XOR-Keccak256 tách miền: `encryptNode` / `decryptNode` (`0x01`), `encryptChunk` / `decryptChunk` (`0x02`).
+- `src/alice.ts`:
+  - `prepareDealBundle(fileBytes, customKey?)` -> trả về `bundle`, `expectedFileRoot`, `chunksCipherRoot`, `treeCipherRoot`, `keyHash`, `sessionKey`.
+  - `serializeBundle`, `deserializeBundle`.
+  - `tamperBundleForSimulation(bundle, fileBytes, key, mode, options?)` tạo dữ liệu gian lận `"BAD_LEAF"`, `"BAD_INTERNAL"`, `"BAD_ROOT"` cho Cheat Simulator.
+- `src/bob.ts`:
+  - `verifyCipherBundle(...)` chạy trước `fundDeal` để kiểm tra bản mã khớp cam kết on-chain.
+  - `decryptAndVerify(bundle, key, expectedFileRoot, fileSize)` giải mã và tự động trích xuất Fraud Proof (`ROOT` / `INTERNAL` / `LEAF`) khi phát hiện gian lận.
+  - `buildFakeRootProof`, `buildFakeInternalProof`, `buildFakeLeafProof` phục vụ kiểm thử Bob gian lận.
+
+## 2. Lệnh build & kiểm thử
+
+```bash
+# Biên dịch ra ESM + TypeScript declarations (dist/)
+npm --workspace=@fairswap/crypto run build
+
+# Kiểm tra kiểu TypeScript
+npm --workspace=@fairswap/crypto run typecheck
+
+# Chạy bộ unit test Vitest (đối chiếu Golden Test Vectors)
+npm run test:crypto
+```
