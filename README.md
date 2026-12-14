@@ -53,7 +53,12 @@ git checkout feat/contracts
 ## 4. Các lệnh chính (tại thư mục gốc)
 
 - `npm run verify:shared` : Kiểm tra TypeScript và xác minh 5 Golden Test Vectors trong `packages/shared/`.
+- `npm run format` / `npm run format:check` : Format hoặc kiểm tra format code (Prettier).
+- `npm run lint` : Kiểm tra lỗi code TypeScript/JavaScript (ESLint).
+- `npm run typecheck` : Chạy kiểm tra kiểu trên các workspace có cấu hình `typecheck`.
 - `npm run chain` : Khởi động Hardhat local node (sau khi TV1 hoàn thành `packages/contracts`).
 - `npm run deploy:local` : Deploy Smart Contract lên local node.
 - `npm run dev` : Chạy song song Relay Server + Web Frontend.
 - `npm run test:all` : Chạy kiểm thử toàn hệ thống.
+
+> **Lưu ý về Git Hook & CI:** Sau khi chạy `npm install`, Husky tự động kích hoạt hook `pre-commit` để tự format/lint các file đang staged (`lint-staged`), chặn commit nhầm file `.env`, và cảnh báo nếu commit lên `main` hoặc sửa `packages/shared/`. GitHub Actions CI sẽ chạy tự động trên mỗi PR vào `main`.
