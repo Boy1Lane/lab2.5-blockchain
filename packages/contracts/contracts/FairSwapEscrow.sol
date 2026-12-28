@@ -16,6 +16,10 @@ contract FairSwapEscrow is IFairSwapEscrow {
 
     uint256 public override dealCount;
     mapping(uint256 => Deal) private _deals;
+    mapping(address => uint256) public pendingWithdrawals;
+
+    event PayoutDeferred(address indexed payee, uint256 amount);
+    event DeferredPayoutWithdrawn(address indexed payee, address indexed recipient, uint256 amount);
 
     uint256 private _lock = 1;
 
@@ -164,7 +168,7 @@ contract FairSwapEscrow is IFairSwapEscrow {
 
         deal.state = DealState.CANCELLED;
         uint256 payout = deal.sellerDeposit;
-        _safeTransferETH(deal.seller, payout);
+        _payOrDefer(deal.seller, payout);
         emit DealCancelled(dealId, deal.seller, payout);
     }
 
@@ -317,7 +321,7 @@ contract FairSwapEscrow is IFairSwapEscrow {
     function _completeDeal(Deal storage deal, uint256 dealId) internal {
         deal.state = DealState.COMPLETED;
         uint256 payout = deal.price + deal.sellerDeposit;
-        _safeTransferETH(deal.seller, payout);
+        _payOrDefer(deal.seller, payout);
         emit DealCompleted(dealId, deal.seller, payout);
     }
 
@@ -328,13 +332,27 @@ contract FairSwapEscrow is IFairSwapEscrow {
     ) internal {
         deal.state = DealState.REFUNDED;
         uint256 payout = deal.price + deal.sellerDeposit;
-        _safeTransferETH(deal.buyer, payout);
+        _payOrDefer(deal.buyer, payout);
         emit DealRefunded(dealId, deal.buyer, payout, fraudType);
     }
 
-    function _safeTransferETH(address to, uint256 amount) internal {
-        (bool success, ) = to.call{value: amount}("");
+    function withdrawDeferred(address payable recipient) external nonReentrant {
+        if (recipient == address(0)) revert InvalidAddress();
+        uint256 amount = pendingWithdrawals[msg.sender];
+        if (amount == 0) revert InvalidAmount();
+
+        pendingWithdrawals[msg.sender] = 0;
+        (bool success, ) = recipient.call{value: amount}("");
         if (!success) revert TransferFailed();
+        emit DeferredPayoutWithdrawn(msg.sender, recipient, amount);
+    }
+
+    function _payOrDefer(address payee, uint256 amount) internal {
+        (bool success, ) = payee.call{value: amount, gas: 30_000}("");
+        if (!success) {
+            pendingWithdrawals[payee] += amount;
+            emit PayoutDeferred(payee, amount);
+        }
     }
 
     function _verifyInternalProofs(

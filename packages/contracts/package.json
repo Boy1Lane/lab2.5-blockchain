@@ -10,7 +10,7 @@
     "deploy:sepolia": "hardhat run scripts/deploy.ts --network sepolia",
     "test": "hardhat test",
     "test:gas": "node -e \"require('node:child_process').execSync('npx hardhat test',{stdio:'inherit',env:{...process.env,REPORT_GAS:'true'}})\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "hardhat compile && tsc --noEmit"
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-toolbox": "^5.0.0",
