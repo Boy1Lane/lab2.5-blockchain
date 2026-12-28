@@ -4,7 +4,7 @@
   "private": true,
   "description": "FairSwap + Seller Bond digital file marketplace on EVM",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.22.1"
   },
   "workspaces": [
     "packages/*"
